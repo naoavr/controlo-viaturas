@@ -1,0 +1,16 @@
+@font-face{font-family:Overpass;font-weight:400;font-display:swap;src:url(/fonts/o400.woff2) format('woff2')}
+@font-face{font-family:Overpass;font-weight:600;font-display:swap;src:url(/fonts/o600.woff2) format('woff2')}
+@font-face{font-family:Overpass;font-weight:700;font-display:swap;src:url(/fonts/o700.woff2) format('woff2')}
+@font-face{font-family:Overpass;font-weight:800;font-display:swap;src:url(/fonts/o800.woff2) format('woff2')}
+
+.sim{--bg:light-dark(#fff,#0c1420);--ink:light-dark(#121a26,#eef3fa);--soft:light-dark(#55606f,#a9b6c8);--line:light-dark(#d5dae1,#2b3a50);--blue:light-dark(#0a4da2,#0d4a96);--red:light-dark(#c21a22,#ff8a86);color-scheme:light dark}
+.sim *{box-sizing:border-box;min-width:0}.sim body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Overpass,"Segoe UI",Arial,sans-serif}
+.sim header{background:var(--blue);color:#fff;padding:20px max(16px,3vw);display:flex;gap:20px;align-items:center;flex-wrap:wrap}.sim header h1{margin:0;font-size:clamp(23px,6vw,30px);flex:1}.sim header a{color:#fff;font-weight:700;padding-block:10px}
+.sim main{max-width:760px;margin:auto;padding:24px 16px 80px}.sim main.s{max-width:420px}.sim h2{font-size:22px;margin:32px 0 12px}.sim main>h2:first-child,.sim main>form:first-child h2{margin-top:0}
+.sim form{display:grid;gap:14px}.sim label{display:grid;gap:4px;font-weight:600}.sim [hidden]{display:none!important}
+.sim input,.sim select{font:inherit;color:inherit;width:100%;min-height:48px;padding:10px 12px;border:1.5px solid light-dark(#7d8897,#6b7c94);border-radius:12px;background:var(--bg)}
+.sim button{font:inherit;font-weight:700;min-height:44px;padding:8px 16px;border:0;border-radius:12px;background:light-dark(#f1f3f6,#162234);color:inherit;cursor:pointer}.sim button.go{background:var(--blue);color:#fff;min-height:52px}
+.sim .err{color:var(--red);font-weight:700;margin:0}.sim .err:empty{display:none}.sim p{margin:0}
+.sim .ok{border:2px solid var(--blue);border-radius:10px;padding:14px;margin-block:14px;overflow-wrap:anywhere}.sim .ok b{font-size:22px;user-select:all}
+.sim ul{list-style:none;margin:0 0 24px;padding:0}.sim li{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding-block:12px;border-bottom:1px solid var(--line)}.sim li div{flex:1 1 200px}.sim small{color:var(--soft);font-size:15px;display:block;font-weight:400}
+.sim :focus-visible{outline:3px solid light-dark(#121a26,#fff);outline-offset:2px}
