@@ -2,7 +2,7 @@
 
 Aplicação web de controlo de frota: quilómetros, abastecimentos, pneus, empréstimos, revisões e inspeções de cada viatura. Funciona no computador e instala-se no telemóvel.
 
-**Versão:** 1.0.0 · **Requisitos:** Linux com systemd, Node.js 22.13 ou superior e HTTPS
+**Versão:** 1.1.0 · **Requisitos:** Linux com systemd, Node.js 22.13 ou superior e HTTPS
 
 ## Funcionalidades
 
@@ -23,7 +23,7 @@ Aplicação web de controlo de frota: quilómetros, abastecimentos, pneus, empr�
 - Painel do gestor com quilómetros, consumos e custos da frota
 - Exportação para CSV
 - Validação dos quilómetros face aos registos anteriores e posteriores
-- Histórico de alterações guardado na base de dados
+- Histórico de entradas e alterações, visível ao gestor em **Conta**
 - Cópia de segurança diária, com as últimas 30 guardadas
 
 ## Instalação numa LXC
@@ -48,7 +48,7 @@ Substitua o `| bash` final por `| bash -s --` seguido das opções:
 |---|---|
 | `--dominio frota.exemplo.pt` | Define o domínio da aplicação |
 | `--email nome@exemplo.pt` | Com `--dominio`, pede um certificado Let's Encrypt e aceita os respetivos termos. A LXC tem de estar acessível da internet pela porta 80 |
-| `--proxy IP` | IP do proxy à frente da LXC, para reconhecer o IP real dos visitantes |
+| `--proxy IP` | IP do proxy à frente da LXC, para reconhecer o IP real dos visitantes. Use `127.0.0.1` se for o `cloudflared` instalado na própria LXC |
 
 Exemplo com domínio e certificado:
 
@@ -56,7 +56,7 @@ Exemplo com domínio e certificado:
 curl -fsSL https://raw.githubusercontent.com/naoavr/controlo-viaturas/main/instalar-lxc.sh | bash -s -- --dominio frota.exemplo.pt --email nome@exemplo.pt
 ```
 
-Se houver outro proxy com HTTPS à frente, aponte-o para a porta 80 da LXC e envie os cabeçalhos `X-Forwarded-Proto: https` e `X-Forwarded-For`.
+Se houver outro proxy com HTTPS à frente, aponte-o para a porta 80 da LXC e envie os cabeçalhos `X-Forwarded-Proto: https` e `X-Forwarded-For`. **Indique sempre `--proxy`:** sem essa opção, todos os visitantes parecem ter o mesmo IP e o limite de tentativas de entrada passa a ser partilhado.
 
 ### Instalação manual
 
@@ -75,7 +75,8 @@ Para instalar passo a passo, com nginx ou Apache, veja o [LEIA-ME.md](LEIA-ME.md
 | Ver os números dos cartões associados | Sim | Sim |
 | Editar e apagar registos | Só os seus | Todos |
 | Gerir viaturas e utilizadores | Não | Sim |
-| Ver o painel do gestor | Não | Sim |
+| Ver o painel do gestor e o histórico | Não | Sim |
+| Registar mais de 20 000 km de uma só vez | Não | Sim |
 
 Para instalar no telemóvel, use "Adicionar ao ecrã principal" no menu do Chrome (Android) ou no botão Partilhar do Safari (iPhone). É preciso internet para fazer registos.
 
@@ -103,6 +104,7 @@ Execute como root ou com `sudo`.
 |---|---|:---:|
 | Ver o estado | `systemctl status frota` | Não |
 | Ver mensagens e erros | `journalctl -u frota -n 50` | Não |
+| Ver entradas e tentativas falhadas | `journalctl -u frota -g acesso` | Não |
 | Testar o envio de email | `frota testar-email` | Não, mas envia um email |
 | Repor uma palavra-passe | `frota repor nome.utilizador` | Sim |
 | Reiniciar | `systemctl restart frota` | Sim |

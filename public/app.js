@@ -234,7 +234,7 @@ async function submit(){
  document.activeElement?.blur();draw();
 }
 function csv(){
- const c=x=>{x=String(x??'');if(/^[=+\-@\t]/.test(x))x="'"+x;return /[;"\n]/.test(x)?'"'+x.replace(/"/g,'""')+'"':x},n=x=>x==null?'':String(x).replace('.',',');
+ const c=x=>{x=String(x??'');if(/^[=+\-@\t\r]/.test(x))x="'"+x;return /[;"\r\n]/.test(x)?'"'+x.replace(/"/g,'""')+'"':x},n=x=>x==null?'':String(x).replace('.',',');
  const ty={km:'Fim de serviço',fuel:'Abastecimento',tyre:'Pneus',loan:'Empréstimo',serv:'Revisão',insp:'Inspeção'};
  const r=[['Data','Início do serviço','Matrícula','Viatura','Tipo','Km','Km percorridos','Litros','Custo (€)','Pessoa','Contacto','Data devolução','Km devolução','Pneus','Marca e medida','Próxima revisão','Resultado inspeção','Próxima inspeção','Notas','Registado por']];
  for(const v of vs){const ls=logs(v.id);for(const e of ls)r.push([D(e.at),D(e.start),v.plate,v.name,ty[e.t],n(e.km),n(trip(v,ls,e)),n(e.l),n(e.cost),e.who,e.tel,D(e.backAt),n(e.backKm),e.pos,e.spec,n(e.next),e.res,D(e.nextD),e.note,e.by])}

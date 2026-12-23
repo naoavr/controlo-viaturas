@@ -7,7 +7,8 @@
 # Opções (acrescentar a seguir a "bash", assim: | bash -s -- --dominio frota.exemplo.pt):
 #   --dominio NOME   domínio da aplicação
 #   --email EMAIL    com --dominio, pede um certificado Let's Encrypt (aceita os termos do serviço)
-#   --proxy IP       IP do proxy que está à frente desta LXC, para reconhecer o IP real dos visitantes
+#   --proxy IP       IP do proxy que está à frente desta LXC, para reconhecer o IP real dos visitantes.
+#                    Indique-o sempre que houver um proxy (127.0.0.1 se for o cloudflared nesta mesma LXC)
 #
 # Instala: Node.js 24, nginx, openssl, a aplicação e, só com --email, o certbot.
 # Repetir o comando atualiza a aplicação. Os dados (/var/lib/frota) e o /etc/frota.env são mantidos;
@@ -197,6 +198,10 @@ main() {
   echo "Endereço: $(ler_env URL_APP)"
   if [ "$CERTIFICADO" = 0 ] && ! grep -q /etc/letsencrypt/ "$SITE"; then
     echo "O certificado é autoassinado: o browser mostra um aviso."
+  fi
+  if ! grep -q set_real_ip_from "$SITE"; then
+    echo "IMPORTANTE: se houver outro proxy ou um túnel Cloudflare à frente desta LXC, repita o comando com --proxy IP."
+    echo "Sem isso todos os visitantes parecem ter o mesmo IP, e as tentativas de um estranho podem bloquear novas entradas."
   fi
   echo "Configuração (email, etc.): nano /etc/frota.env && systemctl restart frota"
   echo "Palavra-passe perdida:      frota repor gestor"

@@ -1,7 +1,7 @@
 'use strict';
 // Controlo de frota: servidor HTTP + SQLite. Configuração por variáveis de ambiente (ver .env.exemplo).
 process.env.TZ ||= 'Europe/Lisbon';
-const http = require('node:http'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const http = require('node:http'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), net = require('node:net');
 const { DatabaseSync } = require('node:sqlite');
 const { promisify } = require('node:util');
 const scrypt = promisify(crypto.scrypt);
@@ -18,12 +18,13 @@ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS vehicles(id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS logs(id TEXT PRIMARY KEY, vehicle TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE, data TEXT NOT NULL, user INTEGER REFERENCES users(id), created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, user TEXT NOT NULL, action TEXT NOT NULL, item TEXT NOT NULL, before TEXT);
-CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY, at TEXT NOT NULL);`);
+CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
 const q = (sql, ...a) => db.prepare(sql).all(...a), one = (sql, ...a) => db.prepare(sql).get(...a), run = (sql, ...a) => db.prepare(sql).run(...a);
 let rev = Date.now();
 
 const p2 = n => String(n).padStart(2, '0');
-const now = () => { const d = new Date(); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`; };
+const now = (ms = 0) => { const d = new Date(Date.now() + ms); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`; };
 class Err extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const bad = m => { throw new Err(400, m); };
 
@@ -37,6 +38,18 @@ const cookie = (t, age) => `frota=${t}; Path=/; HttpOnly; SameSite=Lax; Max-Age=
 const newSession = u => { const t = crypto.randomBytes(32).toString('base64url'); run('DELETE FROM sessions WHERE exp<?', Date.now()); run('INSERT INTO sessions VALUES(?,?,?)', sha(t), u, Date.now() + SESSION_DAYS * 864e5); return cookie(t, SESSION_DAYS * 86400); };
 const tokenOf = req => /(?:^|;\s*)frota=([\w-]+)/.exec(req.headers.cookie || '')?.[1];
 const userOf = req => { const t = tokenOf(req); return t ? one('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user WHERE s.token=? AND s.exp>? AND u.active=1', sha(t), Date.now()) : null; };
+// Marca os aparelhos onde a pessoa já entrou, para que tentativas de estranhos no mesmo IP não lhes bloqueiem a entrada. Deixa de valer se a palavra-passe mudar.
+run('INSERT OR IGNORE INTO meta VALUES(?,?)', 'aparelhos', crypto.randomBytes(32).toString('hex'));
+const DEVKEY = one('SELECT value FROM meta WHERE key=?', 'aparelhos').value;
+const devSig = (id, n, hash) => crypto.createHmac('sha256', DEVKEY).update(`${id}.${n}.${hash}`).digest('base64url');
+const devCookie = (id, hash) => { const n = crypto.randomBytes(12).toString('base64url'); return `frota_d=${n}.${devSig(id, n, hash)}; Path=/api/entrar; HttpOnly; SameSite=Lax; Max-Age=31536000${SECURE ? '; Secure' : ''}`; };
+const deviceOf = (req, u) => { const c = /(?:^|;\s*)frota_d=([\w-]{16})\.([\w-]{43})(?:;|$)/.exec(req.headers.cookie || ''); return u && c && crypto.timingSafeEqual(Buffer.from(c[2]), Buffer.from(devSig(u.id, c[1], u.hash))) ? c[1] : null; };
+const ipOf = req => { const x = PROXY && String(req.headers['x-forwarded-for'] || '').split(',').pop().trim(); return (x && net.isIP(x) ? x : req.socket.remoteAddress || '').replace(/^::ffff:(?=\d+\.)/i, ''); };
+// Em IPv6 conta a rede /64 inteira, porque uma só ligação tem milhões de endereços.
+const ipGroup = ip => { if (!net.isIPv6(ip)) return ip; const [a, b] = ip.split('%')[0].split('::'), h = a ? a.split(':') : []; if (b !== undefined) { const t = b ? b.split(':') : []; while (h.length + t.length < 8) h.push('0'); h.push(...t); } return h.slice(0, 4).map(x => parseInt(x, 16).toString(16)).join(':') + '::/64'; };
+const acesso = (txt, ip, login) => console.log(`[acesso] ${txt} ip=${ip} utilizador=${JSON.stringify(login)}`);
+const COMUNS = new Set(['', 'password', 'passwd', 'pass', 'palavrapasse', 'palavrachave', 'senha', 'segredo', 'qwerty', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm', 'abc', 'abcdef', 'abcdefghij', 'admin', 'administrador', 'gestor', 'condutor', 'frota', 'viatura', 'viaturas', 'regviat', 'regviatnaoavr', 'naoavr', 'portugal', 'benfica', 'sporting', 'porto', 'iloveyou', 'welcome', 'bemvindo']);
+const fraca = (pw, login) => { const x = pw.toLowerCase(), l = x.normalize('NFD').replace(/[^a-z]/g, ''); return new Set(x).size < 5 || !/[^\d\s]/.test(x) || COMUNS.has(l) && /^[\x20-\x7e\u00c0-\u017f]*$/.test(x) || login.length > 3 && x.includes(login); };
 const tries = new Map();
 const blocked = (k, max) => { const t = tries.get(k); return t && t.until > Date.now() && t.n >= max; };
 const fail = k => { const t = tries.get(k); if (t && t.until > Date.now()) t.n++; else tries.set(k, { n: 1, until: Date.now() + 15 * 6e4 }); };
@@ -64,7 +77,8 @@ function cleanLog(e) {
 }
 const logsOf = v => q('SELECT id,data FROM logs WHERE vehicle=?', v).map(r => ({ id: r.id, ...JSON.parse(r.data) }));
 // Segunda verificação no servidor, para o caso de duas pessoas registarem ao mesmo tempo.
-function checkKm(vid, id, o) {
+const SALTO = 20000; // km de uma só vez que um condutor pode registar; acima disto só um gestor
+function checkKm(vid, id, o, me, w = {}) {
   const v = JSON.parse(one('SELECT data FROM vehicles WHERE id=?', vid).data), ls = logsOf(vid).filter(e => e.id !== id), rs = [];
   for (const e of ls) { if (e.km != null) rs.push([e.at, e.km]); if (e.backKm != null) rs.push([e.backAt, e.backKm]); }
   for (const [at, k] of [[o.at, o.km], [o.backAt, o.backKm]]) {
@@ -72,6 +86,7 @@ function checkKm(vid, id, o) {
     const lo = Math.max(v.km0, ...rs.filter(r => r[0] <= at).map(r => r[1])), hi = Math.min(...rs.filter(r => r[0] > at).map(r => r[1]));
     if (k < lo) throw new Err(409, `Já existe um registo anterior com ${lo} km. Confirme o valor.`);
     if (k > hi) throw new Err(409, `Já existe um registo posterior com ${hi} km. Confirme o valor.`);
+    if (me.role !== 'gestor' && k - lo > SALTO && k !== w.km && k !== w.backKm) throw new Err(409, `São ${k - lo} km a mais do que o registo anterior. Confirme o valor ou peça a um gestor para o registar.`);
   }
   if (o.t === 'loan' && !o.backAt && ls.some(e => e.t === 'loan' && !e.backAt)) throw new Err(409, 'Esta viatura já está emprestada.');
 }
@@ -82,19 +97,39 @@ const tx = f => { db.exec('BEGIN IMMEDIATE'); try { const r = f(); db.exec('COMM
 const pub = u => ({ id: u.id, login: u.login, name: u.name, role: u.role, active: !!u.active, must: !!u.must });
 const manager = u => { if (u.role !== 'gestor') throw new Err(403, 'Só um gestor pode fazer isto.'); };
 const ID = /^[A-Za-z0-9-]{1,60}$/;
+/* ---- histórico, para o gestor ---- */
+const plateOf = id => { const r = one('SELECT data FROM vehicles WHERE id=?', id); return r ? JSON.parse(r.data).plate : null; };
+const comMatricula = l => JSON.stringify({ ...JSON.parse(l.data), viatura: plateOf(l.vehicle) });
+const NOMES = { km: 'fim de serviço', fuel: 'abastecimento', tyre: 'pneus', loan: 'empréstimo', serv: 'revisão', insp: 'inspeção' }, dt = s => fmtD(s.slice(0, 10)) + (s.length > 10 ? ' ' + s.slice(11, 16) : '');
+const descLog = e => [NOMES[e.t], e.at && dt(e.at), e.km != null && `${e.km} km`, e.backAt && `devolução ${dt(e.backAt)}, ${e.backKm} km`, e.l != null && `${e.l} L`, e.cost != null && `${e.cost} €`, e.pos, e.res, e.next != null && `próxima aos ${e.next} km`, e.nextD && `próxima até ${dt(e.nextD)}`, e.who, e.note].filter(Boolean).join(', ');
+const descVei = v => [v.name, `${v.km0} km iniciais`, v.revNext != null && `revisão aos ${v.revNext} km`, v.inspNext && `inspeção até ${dt(v.inspNext)}`].filter(Boolean).join(', ');
+function historia(a) {
+  const o = { id: a.id, at: a.at, user: a.user, action: a.action, item: '', antes: null, atual: null }; let b = null; try { b = JSON.parse(a.before); } catch { }
+  if (a.action.endsWith('registo')) {
+    const l = one('SELECT * FROM logs WHERE id=?', a.item); o.item = b?.viatura || (l && plateOf(l.vehicle)) || '';
+    if (b) o.antes = descLog(b); if (l) o.atual = descLog(JSON.parse(l.data));
+  } else if (a.action.endsWith('viatura')) {
+    const v = one('SELECT data FROM vehicles WHERE id=?', a.item), w = b?.viatura || b, x = v && JSON.parse(v.data); o.item = w?.plate || x?.plate || '';
+    if (w) o.antes = descVei(w) + (b.registos ? `, ${b.registos.length} registos` : ''); if (x) o.atual = descVei(x);
+  } else { if (a.item !== a.user) o.item = a.item; if (b?.role) o.antes = b.role + (b.active ? '' : ', desativado'); }
+  return o;
+}
+const partes = x => { try { return x.slice(5).split('/').map(decodeURIComponent); } catch { throw new Err(400, 'Endereço inválido.'); } };
 async function api(req, res, url) {
-  const m = req.method, p = url.pathname.slice(5).split('/').map(decodeURIComponent), send = (o, s = 200, h = {}) => { res.writeHead(s, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...h }); res.end(JSON.stringify(o)); };
+  const m = req.method, p = partes(url.pathname), send = (o, s = 200, h = {}) => { res.writeHead(s, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...h }); res.end(JSON.stringify(o)); };
   if (m !== 'GET' && req.headers['x-frota'] !== '1') throw new Err(403, 'Pedido recusado.'); // proteção contra pedidos de outros sites
   const b = m === 'GET' ? {} : await body(req);
   if (p[0] === 'entrar' && m === 'POST') {
     const login = String(b.login || '').trim().toLowerCase().slice(0, 60), pw = String(b.password || '').slice(0, 200);
-    const ip = (PROXY && String(req.headers['x-forwarded-for'] || '').split(',').pop().trim()) || req.socket.remoteAddress, k = ip + '|' + login;
-    if (blocked(k, 8) || blocked(ip, 40)) throw new Err(429, 'Demasiadas tentativas. Espere 15 minutos.');
-    fail(k); fail(ip); // conta antes de verificar, para que pedidos em paralelo não escapem ao limite
-    const u = one('SELECT * FROM users WHERE login=? AND active=1', login), ok = await checkPw(pw, u?.hash || DUMMY);
-    if (!u || !ok) throw new Err(401, 'Utilizador ou palavra-passe incorretos.');
-    tries.delete(k); if (tries.has(ip)) tries.get(ip).n--;
-    return send(pub(u), 200, { 'set-cookie': newSession(u.id) });
+    const u = one('SELECT * FROM users WHERE login=? AND active=1', login), ip = ipOf(req), g = ipGroup(ip), dev = deviceOf(req, u);
+    const lim = dev ? [['d|' + dev, 8]] : [[g + '|' + login, 8], [g, 40], ['u|' + login, 60]];
+    if (lim.some(([k, max]) => blocked(k, max))) { acesso('entrada bloqueada', ip, login); throw new Err(429, 'Demasiadas tentativas. Espere 15 minutos.'); }
+    for (const [k] of lim) fail(k); // conta antes de verificar, para que pedidos em paralelo não escapem ao limite
+    const ok = await checkPw(pw, u?.hash || DUMMY);
+    if (!u || !ok) { acesso('entrada falhada', ip, login); throw new Err(401, 'Utilizador ou palavra-passe incorretos.'); }
+    tries.delete(lim[0][0]); for (const [k] of lim.slice(1)) if (tries.has(k)) tries.get(k).n--;
+    acesso('entrada', ip, login); audit(u, 'entrar', login);
+    return send(pub(u), 200, { 'set-cookie': [newSession(u.id), devCookie(u.id, u.hash)] });
   }
   const me = userOf(req); if (!me) throw new Err(401, 'Inicie sessão.');
   if (p[0] === 'sair' && m === 'POST') { run('DELETE FROM sessions WHERE token=?', sha(tokenOf(req))); return send({}, 200, { 'set-cookie': cookie('', 0) }); }
@@ -102,10 +137,11 @@ async function api(req, res, url) {
   if (p[0] === 'password' && m === 'POST') {
     const n = String(b.nova || ''), k = 'pw|' + me.id; if (blocked(k, 8)) throw new Err(429, 'Demasiadas tentativas. Espere 15 minutos.');
     if (n.length < 10 || n.length > 200) bad('A nova palavra-passe precisa de pelo menos 10 caracteres.');
+    if (fraca(n, me.login)) bad('Palavra-passe demasiado fácil de adivinhar. Misture letras com algarismos ou símbolos, sem usar o seu utilizador nem palavras comuns.');
     fail(k); if (!await checkPw(String(b.atual || '').slice(0, 200), me.hash)) bad('A palavra-passe atual não está correta.');
     if (n === b.atual) bad('Escolha uma palavra-passe diferente da atual.');
-    tries.delete(k); run('UPDATE users SET hash=?,must=0 WHERE id=?', await hashPw(n), me.id); run('DELETE FROM sessions WHERE user=?', me.id);
-    return send({}, 200, { 'set-cookie': newSession(me.id) });
+    tries.delete(k); const h = await hashPw(n); run('UPDATE users SET hash=?,must=0 WHERE id=?', h, me.id); audit(me, 'mudar palavra-passe', me.login); run('DELETE FROM sessions WHERE user=?', me.id);
+    return send({}, 200, { 'set-cookie': [newSession(me.id), devCookie(me.id, h)] });
   }
   if (me.must) throw new Err(403, 'Defina primeiro uma nova palavra-passe.');
   if (p[0] === 'dados' && m === 'GET') {
@@ -126,13 +162,18 @@ async function api(req, res, url) {
     const old = one('SELECT * FROM logs WHERE id=?', id), own = !old || old.user === me.id || me.role === 'gestor';
     if (m === 'PUT') {
       const vid = old?.vehicle || String(b.v || ''); if (!one('SELECT 1 FROM vehicles WHERE id=?', vid)) throw new Err(404, 'Esta viatura já não existe.');
-      let o = cleanLog(b.e || {});
-      if (old) { const w = JSON.parse(old.data); if (w.t !== o.t) bad('O tipo de registo não pode mudar.');
+      let o = cleanLog(b.e || {}); const w = old ? JSON.parse(old.data) : {}, lim = now(72e5); // 2 h de folga, para relógios adiantados ou noutro fuso
+      for (const f of ['at', 'start', 'backAt']) if (o[f] > lim && o[f] !== w[f]) bad('A data não pode ser no futuro.');
+      if (old) { if (w.t !== o.t) bad('O tipo de registo não pode mudar.');
         if (!own) { if (w.t !== 'loan' || w.backAt || !o.backAt) throw new Err(403, 'Só pode alterar os seus próprios registos.'); o = { ...w, backAt: o.backAt, backKm: o.backKm, note: o.note }; } } // qualquer condutor pode registar uma devolução
-      tx(() => { checkKm(vid, id, o); if (old) run('UPDATE logs SET data=? WHERE id=?', JSON.stringify(o), id); else run('INSERT INTO logs VALUES(?,?,?,?,?)', id, vid, JSON.stringify(o), me.id, now()); audit(me, old ? 'editar registo' : 'criar registo', id, old?.data); });
+      tx(() => { checkKm(vid, id, o, me, w); if (old) run('UPDATE logs SET data=? WHERE id=?', JSON.stringify(o), id); else run('INSERT INTO logs VALUES(?,?,?,?,?)', id, vid, JSON.stringify(o), me.id, now()); audit(me, old ? 'editar registo' : 'criar registo', id, old && comMatricula(old)); });
       return send({});
     }
-    if (m === 'DELETE') { if (!own) throw new Err(403, 'Só pode apagar os seus próprios registos.'); tx(() => { if (old) audit(me, 'apagar registo', id, old.data); run('DELETE FROM logs WHERE id=?', id); }); return send({}); }
+    if (m === 'DELETE') { if (!own) throw new Err(403, 'Só pode apagar os seus próprios registos.'); tx(() => { if (old) audit(me, 'apagar registo', id, comMatricula(old)); run('DELETE FROM logs WHERE id=?', id); }); return send({}); }
+  }
+  if (p[0] === 'historico' && m === 'GET') {
+    manager(me); const antes = Math.trunc(+url.searchParams.get('antes')) || Number.MAX_SAFE_INTEGER;
+    return send(q('SELECT * FROM audit WHERE id<? ORDER BY id DESC LIMIT 50', antes).map(historia));
   }
   if (p[0] === 'utilizadores') {
     manager(me);
@@ -163,7 +204,7 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   if (SECURE) res.setHeader('strict-transport-security', 'max-age=31536000');
   try {
-    const url = new URL(req.url, 'http://x');
+    let url; try { url = new URL(req.url, 'http://x'); } catch { throw new Err(400, 'Endereço inválido.'); }
     if (url.pathname === '/saude') { one('SELECT 1'); return res.end('ok'); }
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     if (req.method !== 'GET' && req.method !== 'HEAD') throw new Err(405, 'Método não permitido.');
